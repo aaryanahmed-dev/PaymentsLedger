@@ -7,9 +7,23 @@ A double-entry payments ledger API: accounts, transfers, deposits and reversals,
 ![Spring Boot 4.1](https://img.shields.io/badge/Spring%20Boot-4.1-6DB33F)
 ![MySQL 8.4](https://img.shields.io/badge/MySQL-8.4-4479A1)
 
-**Live demo (Swagger UI):** https://payments-ledger-5x7m.onrender.com/swagger-ui.html
+## Try it
 
-The demo runs on free hosting (Render, with a small hosted MySQL). It sleeps when idle, so the first request can take about a minute, and it is slower than a local run.
+| | |
+|---|---|
+| **Test console** | https://aaryanahmed-dev.github.io/PaymentsLedger/ |
+| **API docs (Swagger UI)** | https://payments-ledger-5x7m.onrender.com/swagger-ui.html |
+
+The test console is the quickest way to see the guarantees below in action, with no setup:
+
+1. Open the console and click **Create demo accounts**. This creates two EUR accounts and deposits 100.00 into the first.
+2. **Transfers:** send a transfer, then click **Replay last (same key)**. The API returns the same transfer and no money moves. **Same key, new amount** is refused with 409.
+3. **Concurrency lab:** fire 20 parallel transfers of 10.00. Only as many as the balance covers succeed; the rest get 422 and the balance never goes negative. **Idempotent replay** sends 20 identical requests at once and creates exactly one transfer.
+4. **Reconciliation:** run the check. All ledger entries still sum to zero.
+
+Every request and response appears in the request log on the right.
+
+The demo runs on free hosting (Render, with a small hosted MySQL). It sleeps when idle, so the first request can take about a minute, and it is slower than a local run. The console shows a notice and retries while the API wakes up. Data on the demo is shared by everyone who uses it.
 
 ## Overview
 
@@ -336,6 +350,20 @@ docker compose up --build
 
 The database schema is created by Flyway on startup. Stop with `docker compose down` (add `-v` to delete the data).
 
+### Test console (frontend)
+
+A browser console for exercising the API lives in `frontend/` (React, TypeScript, Vite). It covers accounts, deposits, transfers, replays with the same `Idempotency-Key`, reversals, reconciliation and webhooks, plus a concurrency lab that fires parallel transfers to show overdraft protection and idempotency holding under load. Every request and response is shown in a request log.
+
+The hosted copy is built and published to GitHub Pages by `.github/workflows/pages.yml` on every push to `master` that changes `frontend/`. To run it locally against your local API:
+
+```bash
+cd frontend
+npm install
+npm run dev          # http://localhost:5173
+```
+
+It calls `http://localhost:8080` by default. Set `VITE_API_BASE_URL` (see `frontend/.env.example`) or change the URL from the connection panel in the top bar. The page's origin must be listed in the API's `CORS_ALLOWED_ORIGINS`, which allows `http://localhost:5173` by default.
+
 ### Environment variables
 
 | Variable | Default | Description |
@@ -387,9 +415,11 @@ docker run --rm -v "${PWD}/loadtest:/scripts" \
 │       │   ├── application.properties
 │       │   └── db/migration/     Flyway migrations V1 to V8
 │       └── test/                 Unit, integration, concurrency and webhook tests
+├── frontend/                     Test console for the API (React, TypeScript, Vite)
 ├── loadtest/                     k6 script, instructions and recorded results
 ├── docs/LEARNING_NOTES.md        Notes on the concepts behind each part
 ├── .github/workflows/ci.yml      Build and test on every push and pull request
+├── .github/workflows/pages.yml   Publish the test console to GitHub Pages
 └── docker-compose.yml            MySQL and the application
 ```
 
