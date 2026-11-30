@@ -16,12 +16,14 @@ A double-entry payments ledger API: accounts, transfers, deposits and reversals,
 
 The test console is the quickest way to see the guarantees below in action, with no setup:
 
-1. Open the console and click **Create demo accounts**. This creates two EUR accounts and deposits 100.00 into the first.
-2. **Transfers:** send a transfer, then click **Replay last (same key)**. The API returns the same transfer and no money moves. **Same key, new amount** is refused with 409.
-3. **Concurrency lab:** fire 20 parallel transfers of 10.00. Only as many as the balance covers succeed; the rest get 422 and the balance never goes negative. **Idempotent replay** sends 20 identical requests at once and creates exactly one transfer.
-4. **Reconciliation:** run the check. All ledger entries still sum to zero.
+1. Click **Demo accounts**. This creates two EUR accounts, deposits 100.00 into the first and opens **Transfer**.
+2. **Transfer:** click **Send**, then **Send again with same key**. The API returns the same transfer and no money moves.
+3. **Tests:** run the three checks.
+   - **No overdrafts** sends 20 transfers of 10.00 at once. Only as many as the balance covers succeed, and the rest are refused with 422.
+   - **No double charges** sends one request 20 times at once with the same key. Exactly one transfer is created.
+   - **Ledger balances** confirms that all entries still sum to zero.
 
-Every request and response appears in the request log on the right.
+**Log** in the top bar shows every request and response.
 
 The demo runs on free hosting (Render, with a small hosted MySQL). It sleeps when idle, so the first request can take about a minute, and it is slower than a local run. The console shows a notice and retries while the API wakes up. Data on the demo is shared by everyone who uses it.
 
@@ -352,7 +354,7 @@ The database schema is created by Flyway on startup. Stop with `docker compose d
 
 ### Test console (frontend)
 
-A browser console for exercising the API lives in `frontend/` (React, TypeScript, Vite). It covers accounts, deposits, transfers, replays with the same `Idempotency-Key`, reversals, reconciliation and webhooks, plus a concurrency lab that fires parallel transfers to show overdraft protection and idempotency holding under load. Every request and response is shown in a request log.
+A browser console for exercising the API lives in `frontend/` (React, TypeScript, Vite). It covers accounts, deposits, transfers, replays with the same `Idempotency-Key`, reversals, reconciliation and webhooks. Its Tests page fires parallel requests to show overdraft protection and idempotency holding under load, and a request log shows every request and response.
 
 The hosted copy is built and published to GitHub Pages by `.github/workflows/pages.yml` on every push to `master` that changes `frontend/`. To run it locally against your local API:
 

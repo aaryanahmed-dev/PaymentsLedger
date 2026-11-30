@@ -1,243 +1,215 @@
-import { useState } from 'react';
-import { api, toApiError, type Account, type AccountType, type ApiError } from '../api';
-import { Field, OutcomeView, SectionHead, Tabs, money, pad, utc, type Outcome } from '../components/ui';
+import { useMemo, useState } from 'react';
+import { api, toApiError, type Account, type ApiError, type ReconciliationReport } from '../api';
+import { ErrorLine, Field, money, toast } from '../components/ui';
 
-type Filter = 'ALL' | AccountType;
-
-export function AccountsView({
-  accounts,
-  loading,
-  error,
-  onReload,
-  onOpen,
-  onQuickStart,
-}: {
+interface Props {
   accounts: Account[];
-  loading: boolean;
+  loaded: boolean;
   error: ApiError | null;
-  onReload: () => Promise<void>;
+  report: ReconciliationReport | null;
   onOpen: (id: number) => void;
-  onQuickStart: () => Promise<{ alice: Account; bob: Account }>;
-}) {
-  const [filter, setFilter] = useState<Filter>('ALL');
-  const [owner, setOwner] = useState('');
-  const [currency, setCurrency] = useState('EUR');
-  const [outcome, setOutcome] = useState<Outcome>(null);
-  const [busy, setBusy] = useState(false);
-  const [flashId, setFlashId] = useState<number | null>(null);
+  onCreated: () => Promise<void>;
+  onQuickStart: () => Promise<void>;
+  onShowTests: () => void;
+}
 
-  const [quickOutcome, setQuickOutcome] = useState<Outcome>(null);
-  const [quickBusy, setQuickBusy] = useState(false);
+export function AccountsView({ accounts, loaded, error, report, onOpen, onCreated, onQuickStart, onShowTests }: Props) {
+  const [creating, setCreating] = useState(false);
+  const [showFunding, setShowFunding] = useState(false);
+  const [seeding, setSeeding] = useState(false);
+  const [seedError, setSeedError] = useState<ApiError | null>(null);
 
-  const quickStart = async () => {
-    setQuickBusy(true);
+  const customers = accounts.filter((a) => a.accountType === 'CUSTOMER');
+  const visible = showFunding ? accounts : customers;
+
+  const totals = useMemo(() => {
+    const m = new Map<string, number>();
+    customers.forEach((a) => m.set(a.currency, (m.get(a.currency) ?? 0) + a.balance));
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }, [customers]);
+
+  const seed = async () => {
+    setSeeding(true);
+    setSeedError(null);
     try {
       await onQuickStart();
+      toast('Demo accounts ready');
     } catch (e) {
-      setQuickOutcome({ kind: 'error', error: toApiError(e) });
-      setQuickBusy(false);
+      setSeedError(toApiError(e));
+      setSeeding(false);
     }
   };
 
-  const rows = filter === 'ALL' ? accounts : accounts.filter((a) => a.accountType === filter);
+  if (loaded && !error && customers.length === 0) {
+    return (
+      <>
+        <div className="page-head">
+          <div>
+            <h1 className="page-title">Accounts</h1>
+          </div>
+        </div>
+        <div className="empty-state">
+          <h2>No accounts yet</h2>
+          <p>Create two demo accounts with 100.00 EUR to start, or add your own.</p>
+          <div className="row" style={{ justifyContent: 'center' }}>
+            <button type="button" className="btn btn-primary" onClick={() => void seed()} disabled={seeding}>
+              {seeding && <span className="spin" />} Create demo accounts
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setCreating(true)}>
+              New account
+            </button>
+          </div>
+          <ErrorLine error={seedError} />
+        </div>
+        {creating && (
+          <div style={{ marginTop: 24 }}>
+            <NewAccount onDone={onCreated} onCancel={() => setCreating(false)} />
+          </div>
+        )}
+      </>
+    );
+  }
 
-  const create = async () => {
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">Accounts</h1>
+          <p className="page-sub">Click an account to deposit, send money or see its history.</p>
+        </div>
+        <div className="row">
+          <button type="button" className="btn btn-ghost" onClick={() => void seed()} disabled={seeding}>
+            {seeding && <span className="spin" />} Demo accounts
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => setCreating((c) => !c)}>
+            New account
+          </button>
+        </div>
+      </div>
+
+      <div className="stack">
+        {seedError && <ErrorLine error={seedError} />}
+        {creating && <NewAccount onDone={onCreated} onCancel={() => setCreating(false)} />}
+
+        <div className="stats">
+          <div className="stat">
+            <div className="stat-label">Customer funds</div>
+            <div className="stat-value">
+              {totals.length ? money(totals[0][1]) : '0.00'}
+              <span className="unit">{totals[0]?.[0] ?? ''}</span>
+            </div>
+          </div>
+          <div className="stat">
+            <div className="stat-label">Accounts</div>
+            <div className="stat-value">{loaded ? customers.length : '—'}</div>
+          </div>
+          <button type="button" className="stat" onClick={onShowTests}>
+            <div className="stat-label">Ledger</div>
+            <div className="stat-value">
+              {report ? (
+                <>
+                  <span className={'dot' + (report.balanced ? ' on' : '')} />
+                  {report.balanced ? 'Balanced' : 'Unbalanced'}
+                </>
+              ) : (
+                '—'
+              )}
+            </div>
+          </button>
+        </div>
+
+        {error && <ErrorLine error={error} />}
+
+        <div className="card">
+          <div className="card-head">
+            <span className="card-title">All accounts</span>
+            <label className="row small soft" style={{ cursor: 'pointer' }}>
+              <input type="checkbox" checked={showFunding} onChange={(e) => setShowFunding(e.target.checked)} />
+              Show funding accounts
+            </label>
+          </div>
+          {!loaded ? (
+            <div className="empty">Loading…</div>
+          ) : (
+            <div>
+              {visible.map((a) => (
+                <button key={a.id} type="button" className="list-row" onClick={() => onOpen(a.id)}>
+                  <div className="list-main">
+                    <div className="list-title">{a.ownerName}</div>
+                    <div className="list-sub mono">#{a.id}</div>
+                  </div>
+                  {a.accountType === 'EXTERNAL' && <span className="tag hide-sm">Funding</span>}
+                  <span className="amount">
+                    {money(a.balance)}
+                    <span className="unit">{a.currency}</span>
+                  </span>
+                  <span className="chev">→</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function NewAccount({ onDone, onCancel }: { onDone: () => Promise<void>; onCancel: () => void }) {
+  const [owner, setOwner] = useState('');
+  const [currency, setCurrency] = useState('EUR');
+  const [error, setError] = useState<ApiError | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
     setBusy(true);
     try {
-      const a = await api.createAccount(owner, currency.toUpperCase());
-      setOutcome({
-        kind: 'ok',
-        title: `201 · Account #${a.id} created`,
-        body: (
-          <>
-            {a.ownerName}, {a.currency}, balance {money(a.balance)}.{' '}
-            <button type="button" className="btn-link" onClick={() => onOpen(a.id)}>
-              Open and deposit →
-            </button>
-          </>
-        ),
-      });
+      const a = await api.createAccount(owner, currency);
+      toast(`Created ${a.ownerName}`);
       setOwner('');
-      setFlashId(a.id);
-      await onReload();
+      setError(null);
+      await onDone();
+      onCancel();
     } catch (e) {
-      setOutcome({ kind: 'error', error: toApiError(e) });
+      setError(toApiError(e));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <>
-      <div className="section-intro">
-        <div className="kicker">
-          <span className="label">Payments Ledger</span>
-          <span className="ink-muted">/</span>
-          <span className="label-strong" style={{ fontSize: 11 }}>
-            Test Console
-          </span>
-        </div>
-        <h1>Move money and check that the ledger still balances.</h1>
-        <p>
-          Create accounts, deposit and transfer funds, replay idempotent requests, fire concurrent transfers, and check
-          the ledger after each step. Every request and response appears in the log.
-        </p>
+    <form
+      className="card"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <div className="card-head">
+        <span className="card-title">New account</span>
       </div>
-
-      <section className="section">
-        <SectionHead title="00 — Quick start" badge="1 click" />
-        <div className="section-body form">
-          <ol className="steps">
-            <li>
-              <span className="label-strong">Set up</span>
-              <span className="ink-sec">Creates two EUR accounts and deposits 100.00 into the first.</span>
-            </li>
-            <li>
-              <span className="label-strong">Transfer &amp; replay</span>
-              <span className="ink-sec">Send money, then replay it with the same Idempotency-Key: no double charge.</span>
-            </li>
-            <li>
-              <span className="label-strong">Race</span>
-              <span className="ink-sec">Fire 20 parallel transfers in the concurrency lab: only what the balance covers succeeds.</span>
-            </li>
-            <li>
-              <span className="label-strong">Verify</span>
-              <span className="ink-sec">Run reconciliation: all ledger entries still sum to zero.</span>
-            </li>
-          </ol>
-          <div className="form-row" style={{ alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn btn-solid"
-              onClick={() => void quickStart()}
-              disabled={quickBusy}
-            >
-              {quickBusy ? (
-                <>
-                  <span className="spin" /> Setting up…
-                </>
-              ) : (
-                'Create demo accounts →'
-              )}
-            </button>
-            <span className="hint">Then you land on Transfers with both accounts selected.</span>
-          </div>
-          <OutcomeView outcome={quickOutcome} />
+      <div className="card-body form">
+        <div className="grid-2">
+          <Field label="Owner name">
+            <input className="input" value={owner} onChange={(e) => setOwner(e.target.value)} autoFocus />
+          </Field>
+          <Field label="Currency">
+            <select className="select" value={currency} onChange={(e) => setCurrency(e.target.value)}>
+              <option>EUR</option>
+              <option>USD</option>
+              <option>GBP</option>
+            </select>
+          </Field>
         </div>
-      </section>
-
-      <section className="section">
-        <SectionHead title="01 — New account" badge="POST /accounts" />
-        <form
-          className="section-body form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void create();
-          }}
-        >
-          <div className="form-row">
-            <Field label="Owner name">
-              <input
-                className="input"
-                value={owner}
-                onChange={(e) => setOwner(e.target.value)}
-                placeholder="Alice Martin"
-                maxLength={120}
-              />
-            </Field>
-            <Field label="Currency" narrow>
-              <input
-                className="input mono"
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value.toUpperCase())}
-                list="currencies"
-                maxLength={5}
-                spellCheck={false}
-              />
-              <datalist id="currencies">
-                <option value="EUR" />
-                <option value="USD" />
-                <option value="GBP" />
-              </datalist>
-            </Field>
-            <button type="submit" className="btn btn-solid" style={{ height: 36 }} disabled={busy}>
-              Create account →
-            </button>
-          </div>
-          <OutcomeView outcome={outcome} />
-        </form>
-      </section>
-
-      <section className="section">
-        <SectionHead title="02 — Accounts" badge={`${rows.length} ${rows.length === 1 ? 'item' : 'items'}`}>
-          <div className="form-row" style={{ alignItems: 'center' }}>
-            <Tabs<Filter>
-              value={filter}
-              onChange={setFilter}
-              options={[
-                { value: 'ALL', label: 'All' },
-                { value: 'CUSTOMER', label: 'Customer' },
-                { value: 'EXTERNAL', label: 'External' },
-              ]}
-            />
-            <button
-              type="button"
-              className="btn btn-outline btn-mono btn-sm"
-              onClick={() => void onReload()}
-              disabled={loading}
-            >
-              {loading ? <span className="spin" /> : '↻'} Refresh
-            </button>
-          </div>
-        </SectionHead>
-
-        {error && (
-          <div className="section-body">
-            <OutcomeView outcome={{ kind: 'error', error }} />
-          </div>
-        )}
-
-        {rows.length > 0 ? (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Owner</th>
-                  <th>Type</th>
-                  <th>CCY</th>
-                  <th className="right">Balance</th>
-                  <th className="right hide-sm">Created (UTC)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((a) => (
-                  <tr
-                    key={a.id}
-                    className={'clickable' + (a.id === flashId ? ' is-flash' : '')}
-                    onClick={() => onOpen(a.id)}
-                    tabIndex={0}
-                    onKeyDown={(e) => e.key === 'Enter' && onOpen(a.id)}
-                  >
-                    <td className="id">ACC-{pad(a.id)}</td>
-                    <td className="strong">{a.ownerName}</td>
-                    <td>
-                      <span className={'marker ' + (a.accountType === 'CUSTOMER' ? 'marker-solid' : 'marker-hollow')}>
-                        {a.accountType}
-                      </span>
-                    </td>
-                    <td className="mono small ink-sec">{a.currency}</td>
-                    <td className={'num' + (a.balance < 0 ? ' ink-sec' : '')}>{money(a.balance)}</td>
-                    <td className="time hide-sm">{utc(a.createdAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          !error && <div className="empty">{loading ? 'Loading accounts…' : 'No accounts'}</div>
-        )}
-      </section>
-    </>
+        <ErrorLine error={error} />
+        <div className="row">
+          <button type="submit" className="btn btn-primary" disabled={busy}>
+            Create
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={onCancel}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </form>
   );
 }

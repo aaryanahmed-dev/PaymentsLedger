@@ -1,26 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, toApiError, type ApiError, type WebhookEndpoint, type WebhookEndpointCreated } from '../api';
-import { Field, OutcomeView, SectionHead, pad, utc, type Outcome } from '../components/ui';
+import { ErrorLine, Field, toast, utc } from '../components/ui';
 
 export function WebhooksView() {
-  const [endpoints, setEndpoints] = useState<WebhookEndpoint[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<ApiError | null>(null);
+  const [endpoints, setEndpoints] = useState<WebhookEndpoint[] | null>(null);
   const [url, setUrl] = useState('');
-  const [outcome, setOutcome] = useState<Outcome>(null);
+  const [error, setError] = useState<ApiError | null>(null);
   const [created, setCreated] = useState<WebhookEndpointCreated | null>(null);
-  const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
     try {
       setEndpoints(await api.listWebhooks());
-      setLoadError(null);
     } catch (e) {
-      setLoadError(toApiError(e));
-    } finally {
-      setLoading(false);
+      setError(toApiError(e));
     }
   }, []);
 
@@ -30,16 +23,13 @@ export function WebhooksView() {
 
   const register = async () => {
     setBusy(true);
-    setCopied(false);
     try {
-      const ep = await api.createWebhook(url.trim());
-      setCreated(ep);
-      setOutcome(null);
+      setCreated(await api.createWebhook(url.trim()));
       setUrl('');
+      setError(null);
       void load();
     } catch (e) {
-      setCreated(null);
-      setOutcome({ kind: 'error', error: toApiError(e) });
+      setError(toApiError(e));
     } finally {
       setBusy(false);
     }
@@ -48,112 +38,82 @@ export function WebhooksView() {
   const copy = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      toast('Secret copied');
     } catch {
-      /* clipboard unavailable: the secret is still selectable */
+      /* clipboard unavailable: the field is still selectable */
     }
   };
 
   return (
     <>
-      <div className="section-intro">
-        <div className="kicker">
-          <span className="label">Transactional outbox</span>
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">Webhooks</h1>
+          <p className="page-sub">Get a signed POST for every transfer. webhook.site is handy for watching them.</p>
         </div>
-        <h1>Get notified when money moves.</h1>
-        <p>
-          Every transfer writes an event in the same transaction. A dispatcher posts it to each registered URL, signed
-          with HMAC-SHA256, and retries with backoff (2s, 4s, 8s, 16s) before marking it failed.
-        </p>
       </div>
 
-      <section className="section">
-        <SectionHead title="01 — Register endpoint" badge="POST /webhook-endpoints" />
+      <div className="stack">
         <form
-          className="section-body form"
+          className="card"
           onSubmit={(e) => {
             e.preventDefault();
             void register();
           }}
         >
-          <div className="form-row">
-            <Field label="URL">
-              <input
-                className="input mono"
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://webhook.site/your-id"
-                spellCheck={false}
-              />
-            </Field>
-            <button type="submit" className="btn btn-solid" style={{ height: 36 }} disabled={busy}>
-              Register →
-            </button>
-          </div>
-          <p className="hint">
-            Use a request inspector such as webhook.site to watch the deliveries arrive after you make a transfer.
-          </p>
-          <OutcomeView outcome={outcome} />
-          {created && (
-            <div className="outcome" style={{ gap: 10 }}>
-              <div className="outcome-head" style={{ justifyContent: 'space-between' }}>
-                <span className="marker marker-solid">201 · Endpoint #{created.id} registered</span>
-                <span className="badge badge-inverse">Secret shown once</span>
-              </div>
-              <div className="label">Signing secret</div>
+          <div className="card-body form">
+            <Field label="Endpoint URL">
               <div className="input-group">
-                <input className="input mono" readOnly value={created.secret} onFocus={(e) => e.target.select()} />
-                <button type="button" className="btn btn-solid btn-mono" onClick={() => void copy(created.secret)}>
-                  {copied ? 'Copied ✓' : 'Copy'}
+                <input
+                  className="input mono"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://webhook.site/…"
+                  spellCheck={false}
+                />
+                <button type="submit" className="btn btn-primary" disabled={busy || !url.trim()}>
+                  Register
                 </button>
               </div>
-              <p className="hint">
-                The list endpoint never returns it again. Use it to verify each delivery's HMAC-SHA256 signature.
-              </p>
+            </Field>
+            <ErrorLine error={error} />
+            {created && (
+              <div className="form">
+                <Field label="Signing secret (shown only once)">
+                  <div className="input-group">
+                    <input className="input mono" readOnly value={created.secret} onFocus={(e) => e.target.select()} />
+                    <button type="button" className="btn btn-ghost" onClick={() => void copy(created.secret)}>
+                      Copy
+                    </button>
+                  </div>
+                </Field>
+              </div>
+            )}
+          </div>
+        </form>
+
+        <div className="card">
+          <div className="card-head">
+            <span className="card-title">Endpoints</span>
+          </div>
+          {endpoints === null ? (
+            <div className="empty">Loading…</div>
+          ) : endpoints.length === 0 ? (
+            <div className="empty">No endpoints yet.</div>
+          ) : (
+            <div>
+              {endpoints.map((ep) => (
+                <div key={ep.id} className="list-row">
+                  <div className="list-main">
+                    <div className="list-title mono small">{ep.url}</div>
+                  </div>
+                  <span className="mono small muted hide-sm">{utc(ep.createdAt)}</span>
+                </div>
+              ))}
             </div>
           )}
-        </form>
-      </section>
-
-      <section className="section">
-        <SectionHead title="02 — Endpoints" badge={`${endpoints.length} ${endpoints.length === 1 ? 'item' : 'items'}`}>
-          <button type="button" className="btn btn-outline btn-mono btn-sm" onClick={() => void load()} disabled={loading}>
-            {loading ? <span className="spin" /> : '↻'} Refresh
-          </button>
-        </SectionHead>
-        {loadError && (
-          <div className="section-body">
-            <OutcomeView outcome={{ kind: 'error', error: loadError }} />
-          </div>
-        )}
-        {endpoints.length ? (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>URL</th>
-                  <th className="right">Created (UTC)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {endpoints.map((ep) => (
-                  <tr key={ep.id}>
-                    <td className="id">WH-{pad(ep.id)}</td>
-                    <td className="mono small" style={{ wordBreak: 'break-all' }}>
-                      {ep.url}
-                    </td>
-                    <td className="time">{utc(ep.createdAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          !loadError && <div className="empty">{loading ? 'Loading…' : 'No endpoints registered'}</div>
-        )}
-      </section>
+        </div>
+      </div>
     </>
   );
 }

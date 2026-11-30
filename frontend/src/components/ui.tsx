@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useSyncExternalStore, type ReactNode } from 'react';
 import { newIdempotencyKey, type Account, type ApiError } from '../api';
 
 // ---------------------------------------------------------------------------
@@ -13,47 +13,68 @@ export function signedMoney(value: number): string {
   return (value > 0 ? '+' : value < 0 ? '−' : '') + money(Math.abs(value));
 }
 
-/** "2026-11-30 01:04:12" in UTC, as in the template's index table. */
-export function utc(iso: string | Date): string {
+/** "2026-11-30 01:04" in UTC. */
+export function utc(iso: string | Date, seconds = false): string {
   const d = typeof iso === 'string' ? new Date(iso) : iso;
   if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toISOString().slice(0, 19).replace('T', ' ');
-}
-
-export function accountLabel(a: Account): string {
-  return `#${a.id}  ${a.ownerName} · ${a.currency} · ${money(a.balance)}`;
-}
-
-export function pad(id: number, width = 3): string {
-  return String(id).padStart(width, '0');
+  return d.toISOString().slice(0, seconds ? 19 : 16).replace('T', ' ');
 }
 
 // ---------------------------------------------------------------------------
-// Small building blocks
+// Toasts: short confirmations at the bottom of the screen
 // ---------------------------------------------------------------------------
 
-export function SectionHead({ title, badge, children }: { title: string; badge?: ReactNode; children?: ReactNode }) {
+type Toast = { id: number; text: string };
+let toasts: Toast[] = [];
+let toastSeq = 0;
+const toastListeners = new Set<() => void>();
+const emitToasts = () => toastListeners.forEach((l) => l());
+
+export function toast(text: string) {
+  const id = ++toastSeq;
+  toasts = [...toasts, { id, text }].slice(-3);
+  emitToasts();
+  setTimeout(() => {
+    toasts = toasts.filter((t) => t.id !== id);
+    emitToasts();
+  }, 3200);
+}
+
+export function Toasts() {
+  const list = useSyncExternalStore(
+    (l) => {
+      toastListeners.add(l);
+      return () => {
+        toastListeners.delete(l);
+      };
+    },
+    () => toasts,
+  );
   return (
-    <div className="section-head">
-      <div className="section-title">
-        <span className="label-strong">{title}</span>
-        {badge !== undefined && <span className="badge">{badge}</span>}
-      </div>
-      {children}
+    <div className="toasts" role="status" aria-live="polite">
+      {list.map((t) => (
+        <div key={t.id} className="toast">
+          {t.text}
+        </div>
+      ))}
     </div>
   );
 }
 
-export function Field({ label, children, narrow }: { label: string; children: ReactNode; narrow?: boolean }) {
+// ---------------------------------------------------------------------------
+// Building blocks
+// ---------------------------------------------------------------------------
+
+export function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <label className={'field' + (narrow ? ' field-narrow' : '')}>
-      <span className="label">{label}</span>
+    <label className="field">
+      <span className="field-label">{label}</span>
       {children}
     </label>
   );
 }
 
-export function Tabs<T extends string>({
+export function Segmented<T extends string>({
   options,
   value,
   onChange,
@@ -63,14 +84,14 @@ export function Tabs<T extends string>({
   onChange: (v: T) => void;
 }) {
   return (
-    <div className="tabs" role="tablist">
+    <div className="segmented" role="tablist">
       {options.map((o) => (
         <button
           key={o.value}
           type="button"
           role="tab"
           aria-selected={o.value === value}
-          className={o.value === value ? 'is-active' : ''}
+          className={o.value === value ? 'on' : ''}
           onClick={() => onChange(o.value)}
         >
           {o.label}
@@ -83,16 +104,16 @@ export function Tabs<T extends string>({
 /** Idempotency key input with a button to roll a fresh UUID. */
 export function KeyField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   return (
-    <Field label="Idempotency-Key">
+    <Field label="Idempotency key">
       <div className="input-group">
         <input
           className="input mono"
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          placeholder="(empty = header omitted)"
+          placeholder="Empty = no header"
           spellCheck={false}
         />
-        <button type="button" className="btn btn-outline btn-mono" onClick={() => onChange(newIdempotencyKey())}>
+        <button type="button" className="btn btn-ghost" onClick={() => onChange(newIdempotencyKey())}>
           New
         </button>
       </div>
@@ -105,31 +126,23 @@ export function AccountSelect({
   accounts,
   value,
   onChange,
-  currency,
 }: {
   label: string;
   accounts: Account[];
   value: number | '';
   onChange: (id: number | '') => void;
-  /** When set, accounts in other currencies are listed last and marked. */
-  currency?: string;
 }) {
-  const sorted = currency
-    ? [...accounts].sort((a, b) => Number(a.currency !== currency) - Number(b.currency !== currency) || a.id - b.id)
-    : accounts;
   return (
     <Field label={label}>
       <select
-        className="select mono"
+        className="select"
         value={value}
         onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
       >
-        <option value="">Select account…</option>
-        {sorted.map((a) => (
+        <option value="">Choose an account</option>
+        {accounts.map((a) => (
           <option key={a.id} value={a.id}>
-            {accountLabel(a)}
-            {a.accountType === 'EXTERNAL' ? '  [EXTERNAL]' : ''}
-            {currency && a.currency !== currency ? '  ≠ currency' : ''}
+            {a.ownerName} — {money(a.balance)} {a.currency}
           </option>
         ))}
       </select>
@@ -137,56 +150,49 @@ export function AccountSelect({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Request outcomes
-// ---------------------------------------------------------------------------
-
-export type Outcome = { kind: 'ok'; title: string; body?: ReactNode } | { kind: 'error'; error: ApiError } | null;
-
-export function OutcomeView({ outcome }: { outcome: Outcome }) {
-  if (!outcome) return null;
-  if (outcome.kind === 'ok') {
-    return (
-      <div className="outcome outcome-ok" role="status">
-        <div className="outcome-head">
-          <span className="marker marker-solid">{outcome.title}</span>
-        </div>
-        {outcome.body && <div className="ink-sec">{outcome.body}</div>}
-      </div>
-    );
-  }
-  const { error } = outcome;
+export function ErrorLine({ error }: { error: ApiError | null }) {
+  if (!error) return null;
   const p = error.problem;
+  const fields = p?.errors ? Object.entries(p.errors) : [];
   return (
-    <div className="outcome outcome-error" role="alert">
-      <div className="outcome-head">
-        <span className="status-code mono is-error">{error.status || 'ERR'}</span>
-        <span className="label-strong">{p?.title ?? (error.status ? 'Request failed' : 'Network error')}</span>
+    <div className="error" role="alert">
+      <span className="code">{error.status || 'ERR'}</span>
+      <div>
+        <div>{fields.length ? 'Some fields need fixing.' : (p?.detail ?? error.message)}</div>
+        {fields.length > 0 && (
+          <ul>
+            {fields.map(([f, m]) => (
+              <li key={f}>
+                {f}: {m}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
-      <div className="ink-sec">{p?.detail ?? error.message}</div>
-      {p?.errors && Object.keys(p.errors).length > 0 && (
-        <ul>
-          {Object.entries(p.errors).map(([field, msg]) => (
-            <li key={field}>
-              <span className="ink">{field}</span>: {msg}
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }
 
 export function StatusCode({ status }: { status: number | null }) {
-  const isError = status === null || status >= 400;
-  return <span className={'status-code' + (isError ? ' is-error' : '')}>{status ?? 'NET'}</span>;
+  const bad = status === null || status >= 400;
+  return <span className={'status' + (bad ? ' bad' : '')}>{status ?? 'NET'}</span>;
 }
 
 // ---------------------------------------------------------------------------
 // Drawer
 // ---------------------------------------------------------------------------
 
-export function Drawer({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
+export function Drawer({
+  title,
+  actions,
+  onClose,
+  children,
+}: {
+  title: ReactNode;
+  actions?: ReactNode;
+  onClose: () => void;
+  children: ReactNode;
+}) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -205,12 +211,13 @@ export function Drawer({ title, onClose, children }: { title: ReactNode; onClose
       <div className="overlay" onClick={onClose} />
       <aside className="drawer" role="dialog" aria-modal="true">
         <div className="drawer-head">
-          <span className="label-strong" style={{ fontWeight: 600 }}>
-            {title}
-          </span>
-          <button type="button" className="btn btn-outline btn-mono btn-sm" onClick={onClose}>
-            Esc [×]
-          </button>
+          <span className="drawer-title">{title}</span>
+          <div className="row">
+            {actions}
+            <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={onClose} aria-label="Close">
+              ×
+            </button>
+          </div>
         </div>
         <div className="drawer-body">{children}</div>
       </aside>
