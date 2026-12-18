@@ -11,15 +11,36 @@ COPY src ./src
 # Tests are run by CI (they need Docker for Testcontainers), not during the image build.
 RUN mvn -B -q package -DskipTests
 
+# Unpack the fat jar into app.jar + lib/. The JVM's AOT cache (below) only works with
+# plain jars on the classpath, not with jars nested inside a Spring Boot fat jar.
+RUN java -Djarmode=tools -jar target/*.jar extract --destination extracted \
+    && mv extracted/*.jar extracted/app.jar
+
 # ---- Stage 2: the image that actually runs (JRE only, no Maven, no source code) ----
-FROM eclipse-temurin:17-jre
+# The code is compiled for Java 17 but runs on Java 25, whose AOT cache roughly halves startup time.
+FROM eclipse-temurin:25-jre
 WORKDIR /app
+
+COPY --from=build /app/extracted ./
+
+# Training run: start the application once and stop it as soon as the context is ready,
+# recording the loaded and linked classes into app.aot. Later starts map that file instead of
+# loading every class from the jars again. There is no database during the image build, so
+# this run skips everything that would connect to one (Flyway, schema validation, scheduled jobs).
+RUN java -XX:+UseSerialGC -XX:AOTCacheOutput=app.aot \
+    -Dspring.context.exit=onRefresh \
+    -Dspring.flyway.enabled=false \
+    -Dspring.jpa.hibernate.ddl-auto=none \
+    -Dspring.jpa.properties.hibernate.boot.allow_jdbc_metadata_access=false \
+    -Dspring.jpa.database-platform=org.hibernate.dialect.MySQLDialect \
+    -Dscheduling.enabled=false \
+    -jar app.jar
 
 # Do not run the application as root.
 RUN useradd --system --no-create-home ledger
 USER ledger
 
-COPY --from=build /app/target/*.jar app.jar
-
 EXPOSE 8080
-ENTRYPOINT ["java", "-jar", "app.jar"]
+# Serial GC suits a small single-CPU instance, and matches the training run so the whole cache is usable.
+# If the cache cannot be used for some reason, the JVM prints a warning and starts normally.
+ENTRYPOINT ["java", "-XX:+UseSerialGC", "-XX:AOTCache=app.aot", "-jar", "app.jar"]
