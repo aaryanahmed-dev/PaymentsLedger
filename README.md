@@ -25,7 +25,7 @@ The test console is the quickest way to see the guarantees below in action, with
 
 **Log** in the top bar shows every request and response.
 
-The demo runs on free hosting (Render, with a small hosted MySQL), so it is slower than a local run. Render puts idle services to sleep; a scheduled workflow (`.github/workflows/keep-warm.yml`) pings the API every 10 minutes to keep it awake, and the Docker image ships a Java AOT cache that roughly halves startup time when it does have to start. If the API is asleep anyway, the console shows a notice and retries while it wakes up. Data on the demo is shared by everyone who uses it.
+The demo runs on free hosting (Render, with a small hosted MySQL), so it is slower than a local run. Render puts idle services to sleep; a scheduled workflow (`.github/workflows/keep-warm.yml`) pings the API every 10 minutes to keep it awake, and the Docker image ships a Java AOT cache that cuts startup time by about a third when it does have to start. If the API is asleep anyway, the console shows a notice and retries while it wakes up. Data on the demo is shared by everyone who uses it.
 
 ## Overview
 
