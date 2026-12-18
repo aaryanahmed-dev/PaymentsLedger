@@ -9,7 +9,10 @@ services:
     plan: free
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
-    healthCheckPath: /actuator/health
+    # Liveness only says whether the application is running; it does not touch the database.
+    # The full /actuator/health also checks the database, so while a burst of requests holds
+    # every pooled connection it waits up to 30 s, Render counts it as failed and restarts the app.
+    healthCheckPath: /actuator/health/liveness
     autoDeployTrigger: commit
     envVars:
       - key: DB_URL          # jdbc:mysql://<host>:<port>/<database>

@@ -188,10 +188,12 @@ async function request<T>(method: 'GET' | 'POST', path: string, opts: RequestOpt
     entry.ms = performance.now() - started;
     entry.error = 'Network error';
     record(entry);
+    // The browser hides why a request failed. On the hosted demo it is almost always the API
+    // starting or restarting: the host's own error page has no CORS headers, so it looks the same.
     throw new ApiError(
       0,
       null,
-      `Could not reach ${baseUrl}. Check that the API is running and that this page's origin (${location.origin}) is in CORS_ALLOWED_ORIGINS.`,
+      `The API at ${baseUrl} did not respond. It may be starting up or restarting, which takes about a minute on the free demo: try again shortly. If it keeps failing, check that the API is running and that this page's origin (${location.origin}) is in CORS_ALLOWED_ORIGINS.`,
     );
   }
 
