@@ -15,6 +15,8 @@
   --btn-fg: #ffffff;
   --btn-hover: #27272a;
   --overlay: rgba(0, 0, 0, 0.35);
+  --pass: #15803d;
+  --fail: #dc2626;
   color-scheme: light;
 }
 
@@ -30,6 +32,8 @@
   --btn-fg: #09090b;
   --btn-hover: #e4e4e7;
   --overlay: rgba(0, 0, 0, 0.6);
+  --pass: #4ade80;
+  --fail: #f87171;
   color-scheme: dark;
 }
 
@@ -669,6 +673,67 @@ details.advanced > .form {
   align-items: center;
   gap: 10px;
 }
+.verdict-word.pass {
+  color: var(--pass);
+}
+.verdict-word.fail {
+  color: var(--fail);
+}
+
+/* Terminal-style output under each test result. */
+.test-output summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-bottom: 6px;
+  user-select: none;
+}
+.test-output .code {
+  max-height: 280px;
+  white-space: pre;
+  word-break: normal;
+  background: var(--bg-2);
+}
+.out-cmd + .out-cmd,
+.out-hit + .out-cmd,
+.out-kv + .out-cmd,
+.out-note + .out-hit,
+.out-cmd + .out-hit,
+.out-hit + .out-kv,
+.out-kv + .out-verdict {
+  margin-top: 6px;
+}
+.out-prompt,
+.out-muted,
+.out-note {
+  color: var(--ink-3);
+}
+.out-hit,
+.out-kv {
+  display: grid;
+  gap: 12px;
+}
+.out-hit {
+  grid-template-columns: 3ch 3ch minmax(0, 1fr) auto;
+}
+.out-kv {
+  grid-template-columns: 18ch minmax(0, 1fr);
+}
+.out-result,
+.out-kv > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.out-ok {
+  color: var(--pass);
+}
+.out-bad {
+  color: var(--fail);
+}
+.out-verdict {
+  font-weight: 600;
+}
+
 .bar {
   display: flex;
   height: 6px;

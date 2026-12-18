@@ -21,28 +21,62 @@ interface Props {
   onQuickStart: () => Promise<void>;
 }
 
+/** One line of a test's output panel. */
+type OutLine =
+  | { kind: 'cmd' | 'note' | 'pass' | 'fail'; text: string }
+  | { kind: 'hit'; hit: Hit }
+  | { kind: 'kv'; key: string; value: string; bad?: boolean };
+
 interface Verdict {
   pass: boolean;
   ok: number;
   refused: number;
   n: number;
   line: string;
+  output: OutLine[];
+}
+
+/** The outcome of one request fired by a test. */
+interface Hit {
+  i: number;
+  status: number;
+  result: string;
+  ms: number;
 }
 
 /** Fires n transfers at once and tallies the responses. */
 async function fire(from: number, to: number, amount: string, keys: string[]) {
-  const settled = await Promise.allSettled(keys.map((k) => api.transfer(from, to, amount, k)));
+  const hits: Hit[] = [];
   const created: Transfer[] = [];
   let refused = 0;
   let other = 0;
-  settled.forEach((s) => {
-    if (s.status === 'fulfilled') created.push(s.value);
-    else if (toApiError(s.reason).status === 422) refused++;
-    else other++;
-  });
+  await Promise.all(
+    keys.map(async (k, i) => {
+      const started = performance.now();
+      try {
+        const t = await api.transfer(from, to, amount, k);
+        created.push(t);
+        hits.push({ i: i + 1, status: 201, result: `transfer #${t.id}`, ms: performance.now() - started });
+      } catch (e) {
+        const err = toApiError(e);
+        if (err.status === 422) refused++;
+        else other++;
+        hits.push({
+          i: i + 1,
+          status: err.status,
+          result: err.problem?.title ?? err.message,
+          ms: performance.now() - started,
+        });
+      }
+    }),
+  );
+  hits.sort((a, b) => a.i - b.i);
   const unique = [...new Map(created.map((t) => [t.id, t])).values()];
-  return { created, unique, refused, other };
+  return { created, unique, refused, other, hits };
 }
+
+const verdictLine = (pass: boolean): OutLine =>
+  pass ? { kind: 'pass', text: 'PASS' } : { kind: 'fail', text: 'FAIL' };
 
 export function TestsView({
   accounts,
@@ -89,12 +123,29 @@ export function TestsView({
       const keys = Array.from({ length: n }, newIdempotencyKey);
       const r = await fire(from, to, amount, keys);
       const after = (await api.getAccount(from)).balance;
+      const pass = r.unique.length === affordable && r.refused === n - affordable && after >= 0;
       setRace({
-        pass: r.unique.length === affordable && r.refused === n - affordable && after >= 0,
+        pass,
         ok: r.unique.length,
         refused: r.refused,
         n,
         line: `Balance ${money(before)} → ${money(after)}. ${affordable} of ${n} were affordable.`,
+        output: [
+          { kind: 'cmd', text: `GET /accounts/${from}` },
+          { kind: 'kv', key: 'balance before', value: money(before) },
+          { kind: 'cmd', text: `POST /transfers ×${n}  concurrent, ${amount} each, a new key per request` },
+          ...r.hits.map((hit): OutLine => ({ kind: 'hit', hit })),
+          { kind: 'cmd', text: `GET /accounts/${from}` },
+          { kind: 'kv', key: 'balance after', value: money(after), bad: after < 0 },
+          { kind: 'kv', key: 'expected', value: `${affordable} created · ${n - affordable} refused (422)` },
+          {
+            kind: 'kv',
+            key: 'actual',
+            value: `${r.unique.length} created · ${r.refused} refused${r.other ? ` · ${r.other} other errors` : ''}`,
+            bad: !pass,
+          },
+          verdictLine(pass),
+        ],
       });
       onMoneyMoved(r.unique);
     } catch (e) {
@@ -111,8 +162,9 @@ export function TestsView({
     try {
       const key = newIdempotencyKey();
       const r = await fire(from, to, '1.00', Array(n).fill(key));
+      const pass = r.created.length === n && r.unique.length === 1;
       setDupe({
-        pass: r.created.length === n && r.unique.length === 1,
+        pass,
         ok: r.unique.length,
         refused: r.refused,
         n,
@@ -120,6 +172,19 @@ export function TestsView({
           r.unique.length === 1
             ? `All ${r.created.length} responses returned transfer #${r.unique[0].id}.`
             : `${r.unique.length} transfers were created.`,
+        output: [
+          { kind: 'cmd', text: `POST /transfers ×${n}  concurrent, 1.00 each` },
+          { kind: 'note', text: `Idempotency-Key: ${key}  (the same on every request)` },
+          ...r.hits.map((hit): OutLine => ({ kind: 'hit', hit })),
+          { kind: 'kv', key: 'expected', value: `${n} successful responses · 1 transfer` },
+          {
+            kind: 'kv',
+            key: 'actual',
+            value: `${r.created.length} successful responses · ${r.unique.length} transfer${r.unique.length === 1 ? '' : 's'}`,
+            bad: !pass,
+          },
+          verdictLine(pass),
+        ],
       });
       onMoneyMoved(r.unique);
     } catch (e) {
@@ -244,14 +309,12 @@ export function TestsView({
             <ErrorLine error={reportError} />
             {report && (
               <div className="verdict">
-                <div className="verdict-word">
-                  <span className={'dot' + (report.balanced ? ' on' : '')} />
-                  {report.balanced ? 'Pass' : 'Fail'}
-                </div>
+                <VerdictWord pass={report.balanced} />
                 <span className="soft">
                   Sum {money(report.ledgerTotal)} across {report.entriesChecked} entries.
                   {report.mismatches.length > 0 && ` ${report.mismatches.length} accounts don't match.`}
                 </span>
+                <Output lines={reconciliationOutput(report)} />
               </div>
             )}
           </div>
@@ -265,10 +328,7 @@ function VerdictView({ v, okLabel, noLabel }: { v: Verdict; okLabel: string; noL
   const pct = (x: number) => `${(x / v.n) * 100}%`;
   return (
     <div className="verdict">
-      <div className="verdict-word">
-        <span className={'dot' + (v.pass ? ' on' : '')} />
-        {v.pass ? 'Pass' : 'Fail'}
-      </div>
+      <VerdictWord pass={v.pass} />
       {noLabel && (
         <div className="bar" aria-hidden="true">
           <span className="ok" style={{ width: pct(v.ok) }} />
@@ -280,6 +340,90 @@ function VerdictView({ v, okLabel, noLabel }: { v: Verdict; okLabel: string; noL
         {noLabel && ` · ${v.refused} ${noLabel}`}
       </span>
       <span className="soft">{v.line}</span>
+      <Output lines={v.output} />
     </div>
+  );
+}
+
+function VerdictWord({ pass }: { pass: boolean }) {
+  return (
+    <div className={'verdict-word ' + (pass ? 'pass' : 'fail')}>
+      <span className="dot on" />
+      {pass ? 'Pass' : 'Fail'}
+    </div>
+  );
+}
+
+function reconciliationOutput(report: ReconciliationReport): OutLine[] {
+  return [
+    { kind: 'cmd', text: 'GET /admin/reconciliation' },
+    { kind: 'kv', key: 'checked at', value: new Date(report.checkedAt).toLocaleString() },
+    { kind: 'kv', key: 'accounts checked', value: String(report.accountsChecked) },
+    { kind: 'kv', key: 'entries checked', value: String(report.entriesChecked) },
+    { kind: 'kv', key: 'sum of all entries', value: money(report.ledgerTotal), bad: report.ledgerTotal !== 0 },
+    ...(report.mismatches.length === 0
+      ? [{ kind: 'kv', key: 'mismatched accounts', value: 'none' } as OutLine]
+      : report.mismatches.map(
+          (m): OutLine => ({
+            kind: 'kv',
+            key: `account #${m.accountId}`,
+            value: `balance ${money(m.balance)} ≠ entries ${money(m.entriesSum)} (off by ${money(m.difference)})`,
+            bad: true,
+          }),
+        )),
+    verdictLine(report.balanced),
+  ];
+}
+
+/** Terminal-style output: every request the test made and what came back. */
+function Output({ lines }: { lines: OutLine[] }) {
+  return (
+    <details className="test-output" open>
+      <summary>Output</summary>
+      <div className="code">
+        {lines.map((l, idx) => {
+          switch (l.kind) {
+            case 'cmd':
+              return (
+                <div key={idx} className="out-cmd">
+                  <span className="out-prompt">$</span> {l.text}
+                </div>
+              );
+            case 'note':
+              return (
+                <div key={idx} className="out-note">
+                  {l.text}
+                </div>
+              );
+            case 'hit': {
+              const { hit } = l;
+              const cls = hit.status >= 200 && hit.status < 300 ? 'out-ok' : hit.status === 422 ? 'out-muted' : 'out-bad';
+              return (
+                <div key={idx} className="out-hit">
+                  <span className="out-muted">{hit.i}</span>
+                  <span className={cls}>{hit.status === 0 ? 'ERR' : hit.status}</span>
+                  <span className="out-result">{hit.result}</span>
+                  <span className="out-muted">{Math.round(hit.ms)} ms</span>
+                </div>
+              );
+            }
+            case 'kv':
+              return (
+                <div key={idx} className="out-kv">
+                  <span className="out-muted">{l.key}</span>
+                  <span className={l.bad ? 'out-bad' : ''}>{l.value}</span>
+                </div>
+              );
+            case 'pass':
+            case 'fail':
+              return (
+                <div key={idx} className={l.kind === 'pass' ? 'out-ok out-verdict' : 'out-bad out-verdict'}>
+                  {l.kind === 'pass' ? '✓' : '✗'} {l.text}
+                </div>
+              );
+          }
+        })}
+      </div>
+    </details>
   );
 }
