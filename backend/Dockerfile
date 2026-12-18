@@ -27,7 +27,9 @@ COPY --from=build /app/extracted ./
 # recording the loaded and linked classes into app.aot. Later starts map that file instead of
 # loading every class from the jars again. There is no database during the image build, so
 # this run skips everything that would connect to one (Flyway, schema validation, scheduled jobs).
-RUN java -XX:+UseSerialGC -XX:AOTCacheOutput=app.aot \
+# The heap size and GC must be the same here as in ENTRYPOINT: the cache stores heap objects
+# laid out for one heap configuration, and a JVM that cannot load them refuses to start.
+RUN java -XX:+UseSerialGC -Xmx300m -XX:AOTCacheOutput=app.aot \
     -Dspring.context.exit=onRefresh \
     -Dspring.flyway.enabled=false \
     -Dspring.jpa.hibernate.ddl-auto=none \
@@ -41,6 +43,6 @@ RUN useradd --system --no-create-home ledger
 USER ledger
 
 EXPOSE 8080
-# Serial GC suits a small single-CPU instance, and matches the training run so the whole cache is usable.
-# If the cache cannot be used for some reason, the JVM prints a warning and starts normally.
-ENTRYPOINT ["java", "-XX:+UseSerialGC", "-XX:AOTCache=app.aot", "-jar", "app.jar"]
+# Serial GC suits a small single-CPU instance. A 300 MB heap leaves room for the rest of the JVM
+# within the free instance's 512 MB of RAM. Keep both flags in step with the training run above.
+ENTRYPOINT ["java", "-XX:+UseSerialGC", "-Xmx300m", "-XX:AOTCache=app.aot", "-jar", "app.jar"]
