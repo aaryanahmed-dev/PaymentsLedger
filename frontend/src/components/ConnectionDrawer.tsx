@@ -52,9 +52,6 @@ export function ConnectionDrawer({
             </button>
           </div>
         </Field>
-        <p className="small muted">
-          The API must list this page's origin ({location.origin}) in CORS_ALLOWED_ORIGINS.
-        </p>
       </form>
     </Drawer>
   );
