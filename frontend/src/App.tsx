@@ -2,9 +2,13 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import {
   api,
   getBaseUrl,
+  isApiAlive,
+  isStartingUp,
   newIdempotencyKey,
+  readCachedAccounts,
   requestLog,
   toApiError,
+  writeCachedAccounts,
   type Account,
   type ApiError,
   type ReconciliationReport,
@@ -18,6 +22,9 @@ import { AccountsView } from './views/AccountsView';
 import { TransferView } from './views/TransferView';
 import { TestsView } from './views/TestsView';
 import { WebhooksView } from './views/WebhooksView';
+
+/** How long to keep waiting for the hosted demo API to wake before offering a retry. */
+const WAKE_LIMIT_MS = 3 * 60 * 1000;
 
 type View = 'accounts' | 'transfer' | 'tests' | 'webhooks';
 
@@ -38,7 +45,10 @@ export default function App() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [accountsError, setAccountsError] = useState<ApiError | null>(null);
-  const [waking, setWaking] = useState(false);
+  const [wakeStart, setWakeStart] = useState<number | null>(null);
+  const [wakeGaveUp, setWakeGaveUp] = useState(false);
+  const [fromCache, setFromCache] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const [report, setReport] = useState<ReconciliationReport | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
@@ -90,32 +100,51 @@ export default function App() {
     [rememberTransfers, loadAccounts, runReconciliation],
   );
 
-  // First load. The hosted demo API sleeps when idle, so the first request can take about a
-  // minute or fail while it starts: show a notice after a few seconds and retry for a while.
+  // First load. The hosted demo API sleeps when idle and takes one to two minutes to wake, and
+  // the host may answer 429 or 50x meanwhile. Show the accounts from the last visit straight away,
+  // then poll the cheap liveness probe until the API is up and load the real list. Give up after
+  // a few minutes with a Retry button rather than spinning for ever.
   useEffect(() => {
     let cancelled = false;
-    setLoaded(false);
-    const notice = setTimeout(() => setWaking(true), 3000);
+    const cached = readCachedAccounts();
+    setAccounts(cached ?? []);
+    setFromCache(cached !== null);
+    setLoaded(cached !== null);
+    setWakeGaveUp(false);
+    const notice = setTimeout(() => setWakeStart((s) => s ?? Date.now()), 2000);
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const deadline = Date.now() + WAKE_LIMIT_MS;
+
     (async () => {
-      for (let attempt = 0; attempt < 12 && !cancelled; attempt++) {
+      while (!cancelled) {
         try {
-          const list = await api.listAccounts();
+          const list = await api.listAccounts(20000);
           if (cancelled) return;
           setAccounts(list.sort((a, b) => a.id - b.id));
+          setFromCache(false);
           setAccountsError(null);
           break;
         } catch (e) {
           const err = toApiError(e);
           if (cancelled) return;
-          setAccountsError(err);
-          if (err.status !== 0 && err.status < 500) break;
-          setWaking(true);
-          await new Promise((r) => setTimeout(r, 5000));
+          if (!isStartingUp(err)) {
+            setAccountsError(err);
+            break;
+          }
+          setWakeStart((s) => s ?? Date.now());
+          while (!cancelled && Date.now() < deadline && !(await isApiAlive())) await sleep(3000);
+          if (cancelled) return;
+          if (Date.now() >= deadline) {
+            setAccountsError(err);
+            setWakeGaveUp(true);
+            break;
+          }
+          await sleep(1000);
         }
       }
       clearTimeout(notice);
       if (!cancelled) {
-        setWaking(false);
+        setWakeStart(null);
         setLoaded(true);
         void runReconciliation();
       }
@@ -124,7 +153,20 @@ export default function App() {
       cancelled = true;
       clearTimeout(notice);
     };
-  }, [baseUrl, runReconciliation]);
+  }, [baseUrl, reloadKey, runReconciliation]);
+
+  // Remember the latest list for the next visit.
+  useEffect(() => {
+    if (!fromCache && accounts.length > 0) writeCachedAccounts(accounts);
+  }, [accounts, fromCache]);
+
+  // Tick once a second while waking, for the elapsed time in the banner.
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (wakeStart === null) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [wakeStart]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -189,11 +231,25 @@ export default function App() {
         <nav className="mobile-nav">{nav()}</nav>
       </header>
 
-      {waking && (
-        <div className="banner">
+      {wakeStart !== null && (
+        <div className="banner" role="status">
           <div className="banner-inner">
             <span className="spin" />
-            Waking up the demo API. This can take up to a minute.
+            <span>
+              Waking up the demo API: the free host puts it to sleep when nobody uses it. Usually 1–2 minutes.{' '}
+              <span className="mono muted">{Math.max(0, Math.round((now - wakeStart) / 1000))} s</span>
+              {fromCache && <span className="muted"> · showing accounts from your last visit</span>}
+            </span>
+          </div>
+        </div>
+      )}
+      {wakeGaveUp && (
+        <div className="banner" role="alert">
+          <div className="banner-inner">
+            <span>The demo API did not come up within 3 minutes.</span>
+            <button type="button" className="btn btn-sm" onClick={() => setReloadKey((k) => k + 1)}>
+              Retry
+            </button>
           </div>
         </div>
       )}

@@ -161,6 +161,8 @@ function record(entry: LogEntry) {
 interface RequestOptions {
   body?: string;
   idempotencyKey?: string;
+  /** Give up after this many milliseconds; reported like a network error. */
+  timeoutMs?: number;
 }
 
 async function request<T>(method: 'GET' | 'POST', path: string, opts: RequestOptions = {}): Promise<T> {
@@ -183,7 +185,12 @@ async function request<T>(method: 'GET' | 'POST', path: string, opts: RequestOpt
 
   let res: Response;
   try {
-    res = await fetch(baseUrl + path, { method, headers, body: opts.body });
+    res = await fetch(baseUrl + path, {
+      method,
+      headers,
+      body: opts.body,
+      signal: opts.timeoutMs ? AbortSignal.timeout(opts.timeoutMs) : undefined,
+    });
   } catch {
     entry.ms = performance.now() - started;
     entry.error = 'Network error';
@@ -234,7 +241,7 @@ function amountJson(raw: string): string {
 // ---------------------------------------------------------------------------
 
 export const api = {
-  listAccounts: () => request<Account[]>('GET', '/accounts'),
+  listAccounts: (timeoutMs?: number) => request<Account[]>('GET', '/accounts', { timeoutMs }),
 
   getAccount: (id: number) => request<Account>('GET', `/accounts/${id}`),
 
@@ -271,6 +278,52 @@ export const api = {
 export function newIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
   return 'key-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+}
+
+/**
+ * Errors that mean "the API is not up yet" rather than "the request was wrong": no response at
+ * all, rate limited while the host wakes it (429), or the host's gateway errors (502-504).
+ */
+export function isStartingUp(e: ApiError): boolean {
+  return e.status === 0 || e.status === 429 || e.status === 502 || e.status === 503 || e.status === 504;
+}
+
+/**
+ * Cheap check that the API is running: the liveness probe does not touch the database. Not
+ * recorded in the request log, since it is polled while the hosted demo wakes up. Each try gives
+ * up after `timeoutMs`, so one stuck request cannot hold up the next.
+ */
+export async function isApiAlive(timeoutMs = 15000): Promise<boolean> {
+  try {
+    const res = await fetch(baseUrl + '/actuator/health/liveness', {
+      signal: AbortSignal.timeout(timeoutMs),
+      cache: 'no-store',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+// The last account list seen for each API, shown straight away on the next visit while the
+// hosted demo is still waking up.
+const ACCOUNTS_CACHE_KEY = 'ledger.accountsCache';
+
+export function readCachedAccounts(): Account[] | null {
+  try {
+    const cached = JSON.parse(localStorage.getItem(ACCOUNTS_CACHE_KEY) ?? 'null');
+    return cached && cached.baseUrl === baseUrl && Array.isArray(cached.accounts) ? cached.accounts : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedAccounts(accounts: Account[]): void {
+  try {
+    localStorage.setItem(ACCOUNTS_CACHE_KEY, JSON.stringify({ baseUrl, accounts }));
+  } catch {
+    // Storage full or blocked: the cache is only a convenience.
+  }
 }
 
 export function toApiError(e: unknown): ApiError {
