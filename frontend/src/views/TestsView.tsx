@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   api,
   newIdempotencyKey,
@@ -33,7 +33,6 @@ interface Verdict {
   refused: number;
   n: number;
   line: string;
-  output: OutLine[];
 }
 
 /** The outcome of one request fired by a test. */
@@ -44,8 +43,11 @@ interface Hit {
   ms: number;
 }
 
-/** Fires n transfers at once and tallies the responses. */
-async function fire(from: number, to: number, amount: string, keys: string[]) {
+/**
+ * Fires n transfers at once and tallies the responses. onHit is called as each response
+ * arrives, so the output can show them in the order they come back.
+ */
+async function fire(from: number, to: number, amount: string, keys: string[], onHit: (hit: Hit) => void) {
   const hits: Hit[] = [];
   const created: Transfer[] = [];
   let refused = 0;
@@ -56,27 +58,36 @@ async function fire(from: number, to: number, amount: string, keys: string[]) {
       try {
         const t = await api.transfer(from, to, amount, k);
         created.push(t);
-        hits.push({ i: i + 1, status: 201, result: `transfer #${t.id}`, ms: performance.now() - started });
+        const hit = { i: i + 1, status: 201, result: `transfer #${t.id}`, ms: performance.now() - started };
+        hits.push(hit);
+        onHit(hit);
       } catch (e) {
         const err = toApiError(e);
         if (err.status === 422) refused++;
         else other++;
-        hits.push({
-          i: i + 1,
-          status: err.status,
-          result: err.problem?.title ?? err.message,
-          ms: performance.now() - started,
-        });
+        const hit = { i: i + 1, status: err.status, result: err.problem?.title ?? err.message, ms: performance.now() - started };
+        hits.push(hit);
+        onHit(hit);
       }
     }),
   );
-  hits.sort((a, b) => a.i - b.i);
   const unique = [...new Map(created.map((t) => [t.id, t])).values()];
   return { created, unique, refused, other, hits };
 }
 
 const verdictLine = (pass: boolean): OutLine =>
   pass ? { kind: 'pass', text: 'PASS' } : { kind: 'fail', text: 'FAIL' };
+
+/** Returns a function that appends lines to a test's output as the test runs. */
+const appender =
+  (set: React.Dispatch<React.SetStateAction<OutLine[] | null>>) =>
+  (...lines: OutLine[]) =>
+    set((prev) => [...(prev ?? []), ...lines]);
+
+const errorLine = (e: unknown): OutLine => {
+  const err = toApiError(e);
+  return { kind: 'fail', text: `ERROR ${err.status || ''} ${err.problem?.title ?? err.message}`.replace(/\s+/g, ' ') };
+};
 
 export function TestsView({
   accounts,
@@ -102,6 +113,9 @@ export function TestsView({
 
   const [race, setRace] = useState<Verdict | null>(null);
   const [dupe, setDupe] = useState<Verdict | null>(null);
+  // Each test's output, filled in line by line while it runs.
+  const [raceOut, setRaceOut] = useState<OutLine[] | null>(null);
+  const [dupeOut, setDupeOut] = useState<OutLine[] | null>(null);
   const [running, setRunning] = useState<'race' | 'dupe' | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [seeding, setSeeding] = useState(false);
@@ -116,39 +130,42 @@ export function TestsView({
     if (from === '' || to === '') return;
     setRunning('race');
     setError(null);
+    setRace(null);
+    setRaceOut([]);
+    const out = appender(setRaceOut);
     try {
+      out({ kind: 'cmd', text: `GET /accounts/${from}` });
       const before = (await api.getAccount(from)).balance;
+      out({ kind: 'kv', key: 'balance before', value: money(before) });
       const cents = Math.round(Number(amount) * 100);
       const affordable = cents > 0 ? Math.min(n, Math.floor(Math.round(before * 100) / cents)) : 0;
       const keys = Array.from({ length: n }, newIdempotencyKey);
-      const r = await fire(from, to, amount, keys);
+      out({ kind: 'cmd', text: `POST /transfers ×${n}  concurrent, ${amount} each, a new key per request` });
+      const r = await fire(from, to, amount, keys, (hit) => out({ kind: 'hit', hit }));
+      out({ kind: 'cmd', text: `GET /accounts/${from}` });
       const after = (await api.getAccount(from)).balance;
       const pass = r.unique.length === affordable && r.refused === n - affordable && after >= 0;
+      out(
+        { kind: 'kv', key: 'balance after', value: money(after), bad: after < 0 },
+        { kind: 'kv', key: 'expected', value: `${affordable} created · ${n - affordable} refused (422)` },
+        {
+          kind: 'kv',
+          key: 'actual',
+          value: `${r.unique.length} created · ${r.refused} refused${r.other ? ` · ${r.other} other errors` : ''}`,
+          bad: !pass,
+        },
+        verdictLine(pass),
+      );
       setRace({
         pass,
         ok: r.unique.length,
         refused: r.refused,
         n,
         line: `Balance ${money(before)} → ${money(after)}. ${affordable} of ${n} were affordable.`,
-        output: [
-          { kind: 'cmd', text: `GET /accounts/${from}` },
-          { kind: 'kv', key: 'balance before', value: money(before) },
-          { kind: 'cmd', text: `POST /transfers ×${n}  concurrent, ${amount} each, a new key per request` },
-          ...r.hits.map((hit): OutLine => ({ kind: 'hit', hit })),
-          { kind: 'cmd', text: `GET /accounts/${from}` },
-          { kind: 'kv', key: 'balance after', value: money(after), bad: after < 0 },
-          { kind: 'kv', key: 'expected', value: `${affordable} created · ${n - affordable} refused (422)` },
-          {
-            kind: 'kv',
-            key: 'actual',
-            value: `${r.unique.length} created · ${r.refused} refused${r.other ? ` · ${r.other} other errors` : ''}`,
-            bad: !pass,
-          },
-          verdictLine(pass),
-        ],
       });
       onMoneyMoved(r.unique);
     } catch (e) {
+      out(errorLine(e));
       setError(toApiError(e));
     } finally {
       setRunning(null);
@@ -159,10 +176,27 @@ export function TestsView({
     if (from === '' || to === '') return;
     setRunning('dupe');
     setError(null);
+    setDupe(null);
+    setDupeOut([]);
+    const out = appender(setDupeOut);
     try {
       const key = newIdempotencyKey();
-      const r = await fire(from, to, '1.00', Array(n).fill(key));
+      out(
+        { kind: 'cmd', text: `POST /transfers ×${n}  concurrent, 1.00 each` },
+        { kind: 'note', text: `Idempotency-Key: ${key}  (the same on every request)` },
+      );
+      const r = await fire(from, to, '1.00', Array(n).fill(key), (hit) => out({ kind: 'hit', hit }));
       const pass = r.created.length === n && r.unique.length === 1;
+      out(
+        { kind: 'kv', key: 'expected', value: `${n} successful responses · 1 transfer` },
+        {
+          kind: 'kv',
+          key: 'actual',
+          value: `${r.created.length} successful responses · ${r.unique.length} transfer${r.unique.length === 1 ? '' : 's'}`,
+          bad: !pass,
+        },
+        verdictLine(pass),
+      );
       setDupe({
         pass,
         ok: r.unique.length,
@@ -172,22 +206,10 @@ export function TestsView({
           r.unique.length === 1
             ? `All ${r.created.length} responses returned transfer #${r.unique[0].id}.`
             : `${r.unique.length} transfers were created.`,
-        output: [
-          { kind: 'cmd', text: `POST /transfers ×${n}  concurrent, 1.00 each` },
-          { kind: 'note', text: `Idempotency-Key: ${key}  (the same on every request)` },
-          ...r.hits.map((hit): OutLine => ({ kind: 'hit', hit })),
-          { kind: 'kv', key: 'expected', value: `${n} successful responses · 1 transfer` },
-          {
-            kind: 'kv',
-            key: 'actual',
-            value: `${r.created.length} successful responses · ${r.unique.length} transfer${r.unique.length === 1 ? '' : 's'}`,
-            bad: !pass,
-          },
-          verdictLine(pass),
-        ],
       });
       onMoneyMoved(r.unique);
     } catch (e) {
+      out(errorLine(e));
       setError(toApiError(e));
     } finally {
       setRunning(null);
@@ -282,6 +304,7 @@ export function TestsView({
               {running === 'race' && <span className="spin" />} Run
             </button>
             {race && <VerdictView v={race} okLabel="sent" noLabel="refused" />}
+            {raceOut && <Output lines={raceOut} live={running === 'race'} />}
           </div>
 
           <div className="test">
@@ -292,6 +315,7 @@ export function TestsView({
               {running === 'dupe' && <span className="spin" />} Run
             </button>
             {dupe && <VerdictView v={dupe} okLabel="created" />}
+            {dupeOut && <Output lines={dupeOut} live={running === 'dupe'} />}
           </div>
 
           <div className="test">
@@ -307,7 +331,8 @@ export function TestsView({
               {reportLoading && <span className="spin" />} Run
             </button>
             <ErrorLine error={reportError} />
-            {report && (
+            {reportLoading && <Output lines={[{ kind: 'cmd', text: 'GET /admin/reconciliation' }]} live />}
+            {report && !reportLoading && (
               <div className="verdict">
                 <VerdictWord pass={report.balanced} />
                 <span className="soft">
@@ -340,7 +365,6 @@ function VerdictView({ v, okLabel, noLabel }: { v: Verdict; okLabel: string; noL
         {noLabel && ` · ${v.refused} ${noLabel}`}
       </span>
       <span className="soft">{v.line}</span>
-      <Output lines={v.output} />
     </div>
   );
 }
@@ -375,12 +399,30 @@ function reconciliationOutput(report: ReconciliationReport): OutLine[] {
   ];
 }
 
-/** Terminal-style output: every request the test made and what came back. */
-function Output({ lines }: { lines: OutLine[] }) {
+/**
+ * Terminal-style output: every request the test made and what came back. While the test is
+ * live, lines appear as responses arrive and the panel follows the newest one, unless you have
+ * scrolled up to read.
+ */
+function Output({ lines, live = false }: { lines: OutLine[]; live?: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useEffect(() => {
+    const el = box.current;
+    if (el && live && follow.current) el.scrollTop = el.scrollHeight;
+  }, [lines.length, live]);
+
   return (
     <details className="test-output" open>
-      <summary>Output</summary>
-      <div className="code">
+      <summary>Output{live && <span className="out-muted"> · running</span>}</summary>
+      <div
+        className="code"
+        ref={box}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+        }}
+      >
         {lines.map((l, idx) => {
           switch (l.kind) {
             case 'cmd':
@@ -423,6 +465,7 @@ function Output({ lines }: { lines: OutLine[] }) {
               );
           }
         })}
+        {live && <span className="out-cursor" aria-hidden="true" />}
       </div>
     </details>
   );

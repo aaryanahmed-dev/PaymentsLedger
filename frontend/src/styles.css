@@ -733,6 +733,26 @@ details.advanced > .form {
 .out-verdict {
   font-weight: 600;
 }
+/* Blinking block cursor at the end of a test's output while it is still running. */
+.out-cursor {
+  display: inline-block;
+  width: 0.6em;
+  height: 1.1em;
+  margin-top: 4px;
+  vertical-align: text-bottom;
+  background: var(--ink-3);
+  animation: blink 1s steps(1) infinite;
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .out-cursor {
+    animation: none;
+  }
+}
 
 .bar {
   display: flex;
